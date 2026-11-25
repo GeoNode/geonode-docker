@@ -3,6 +3,10 @@
 # Exit script in case of error
 set -e
 
+# Files created in the volumes are writable by group 0, so that the
+# container can run later with another UID (rootless, group 0)
+umask 0002
+
 echo "\n\n\n"
 echo "-----------------------------------------------------"
 echo "STARTING NGINX ENTRYPOINT ---------------------------"
@@ -10,7 +14,7 @@ echo "-----------------------------------------------------"
 date
 
 # We make the config dir
-# mkdir -p "/geonode-certificates/$LETSENCRYPT_MODE"
+mkdir -p "/geonode-certificates/$LETSENCRYPT_MODE"
 
 if [ -z "${HTTPS_HOST}" ]; then
         HTTP_SCHEME="http"
@@ -61,14 +65,38 @@ export PUBLIC_HOST=${PUBLIC_HOST}
 
 defined_envs=$(printf '${%s} ' $(env | cut -d= -f1))
 
+# /etc/nginx can be a volume filled by an older image: add the missing
+# default files (mime.types, ...) without overwriting the existing ones
+echo "Preparing /etc/nginx"
+for f in "${NGINX_SHARE_DIR}"/defaults/*; do
+        [ -e "/etc/nginx/$(basename "$f")" ] || cp -R "$f" /etc/nginx/
+done
+mkdir -p /etc/nginx/https /etc/nginx/sites-enabled
+# remove the generated files first: an earlier run with another UID
+# (e.g. root) can leave them not writable for the current user
+rm -f /etc/nginx/nginx.conf \
+      /etc/nginx/https/nginx.https.available.conf \
+      /etc/nginx/https/nginx.https.enabled.conf \
+      /etc/nginx/sites-enabled/geonode.conf
+
+# Use the image templates, unless a custom one is in /etc/nginx/templates/
+template() {
+        if [ -f "/etc/nginx/templates/$1" ]; then
+                echo "Using custom template /etc/nginx/templates/$1" >&2
+                echo "/etc/nginx/templates/$1"
+        else
+                echo "${NGINX_SHARE_DIR}/templates/$1"
+        fi
+}
+
 echo "Replacing environment variables"
-envsubst "$defined_envs" < ./nginx.conf.envsubst > nginx.conf
-envsubst "$defined_envs" < ./https/nginx.https.available.conf.envsubst > ./https/nginx.https.available.conf
-envsubst "$defined_envs" < ./sites-enabled/geonode.conf.envsubst > ./sites-enabled/geonode.conf
+envsubst "$defined_envs" < "$(template nginx.conf.envsubst)" > /etc/nginx/nginx.conf
+envsubst "$defined_envs" < "$(template nginx.https.available.conf.envsubst)" > /etc/nginx/https/nginx.https.available.conf
+envsubst "$defined_envs" < "$(template geonode.conf.envsubst)" > /etc/nginx/sites-enabled/geonode.conf
 
 echo "Enabling or not https configuration"
 if [ -z "${HTTPS_HOST}" ]; then
-        echo "" > ./https/nginx.https.enabled.conf
+        echo "" > /etc/nginx/https/nginx.https.enabled.conf
 else
         ln -sf /etc/nginx/https/nginx.https.available.conf /etc/nginx/https/nginx.https.enabled.conf
 fi

@@ -7,9 +7,12 @@ RUN apk add --no-cache openssl inotify-tools vim
 
 WORKDIR /etc/nginx
 
-COPY nginx.conf.envsubst ./
-COPY nginx.https.available.conf.envsubst ./https/
-COPY geonode.conf.envsubst ./sites-enabled/
+# Templates and default config live outside /etc/nginx: GeoNode mounts a named
+# volume on /etc/nginx, and Docker fills a named volume only when it is empty.
+# The entrypoint copies them into /etc/nginx at every start.
+ENV NGINX_SHARE_DIR=/usr/local/share/nginx
+
+COPY nginx.conf.envsubst nginx.https.available.conf.envsubst geonode.conf.envsubst ${NGINX_SHARE_DIR}/templates/
 COPY docker-autoreload.sh docker-entrypoint.sh /
 
 RUN mkdir -p \
@@ -18,15 +21,24 @@ RUN mkdir -p \
         /geonode-certificates/production \
         /geonode-certificates/autoissued && \
     mv nginx.conf nginx.conf.orig && \
+    mkdir -p https sites-enabled && \
     touch nginx.conf && \
+    cp -a /etc/nginx ${NGINX_SHARE_DIR}/defaults && \
+    # owner is the nginx user (101), group is root (0), so that the image
+    # works as the default user and with any UID in group 0 (e.g. OpenShift)
+    chown -R 101:0 \
+        /geonode-certificates \
+        nginx.conf \
+        ./https/ \
+        ./sites-enabled/ && \
     chmod -R g=u \
-        /geonode-certificates/* \
+        /geonode-certificates \
         nginx.conf \
         ./https/ \
         ./sites-enabled/ && \
     chmod +x /docker-autoreload.sh /docker-entrypoint.sh
 
-USER nginx
+USER 101:0
 
 ENTRYPOINT ["/docker-entrypoint.sh"]
 
