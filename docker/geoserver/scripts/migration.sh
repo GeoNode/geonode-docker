@@ -48,3 +48,40 @@ if grep -qs "<quotaStore>H2</quotaStore>" "${GWC_QUOTA_CONFIG}"; then
     cp -n "${GWC_QUOTA_CONFIG}" "${GWC_QUOTA_CONFIG}.pre-gs3"
     sed -i -e 's#<quotaStore>H2</quotaStore>#<quotaStore>HSQL</quotaStore>#' "${GWC_QUOTA_CONFIG}"
 fi
+
+# roles come from the geonode-oidc userinfo claims and GeoNode no longer serves the REST role service endpoints,
+# move it out of security/role unless some other config still references it
+REST_ROLE_SERVICE="geonode REST role service"
+REST_ROLE_SERVICE_DIR="${GEOSERVER_DATA_DIR}/security/role/${REST_ROLE_SERVICE}"
+REST_ROLE_SERVICE_REF="<roleServiceName>${REST_ROLE_SERVICE}</roleServiceName>"
+if [ -d "${REST_ROLE_SERVICE_DIR}" ]; then
+    # geonode-oidc is regenerated from its template after this script
+    REST_ROLE_SERVICE_USERS=$(grep -lF "${REST_ROLE_SERVICE_REF}" "${GEOSERVER_DATA_DIR}"/security/*/*/config.xml 2>/dev/null \
+        | grep -vF -e "/security/role/${REST_ROLE_SERVICE}/" -e "/security/filter/geonode-oidc/" || true)
+    if [ -n "${REST_ROLE_SERVICE_USERS}" ]; then
+        log "WARNING: keeping the ${REST_ROLE_SERVICE}, still referenced by: ${REST_ROLE_SERVICE_USERS//$'\n'/, }"
+    elif [ ! -f "${GEOSERVER_DATA_DIR}/security/role/default/config.xml" ]; then
+        log "WARNING: keeping the ${REST_ROLE_SERVICE}, the default role service is missing"
+    else
+        if grep -qF "${REST_ROLE_SERVICE_REF}" "${SECURITY_CONFIG}"; then
+            log "Switching the active role service to default (backup: config.xml.pre-gs3)"
+            cp -n "${SECURITY_CONFIG}" "${SECURITY_CONFIG}.pre-gs3"
+            sed -i -e "s#${REST_ROLE_SERVICE_REF}#<roleServiceName>default</roleServiceName>#" "${SECURITY_CONFIG}"
+        fi
+        REST_ROLE_SERVICE_BACKUP="${GEOSERVER_DATA_DIR}/security/geonode-rest-role-service.pre-gs3"
+        if [ -e "${REST_ROLE_SERVICE_BACKUP}" ]; then
+            REST_ROLE_SERVICE_BACKUP="${REST_ROLE_SERVICE_BACKUP}.$(date +%Y%m%d%H%M%S)"
+        fi
+        log "Moving the ${REST_ROLE_SERVICE} config to ${REST_ROLE_SERVICE_BACKUP#"${GEOSERVER_DATA_DIR}/"}"
+        mv "${REST_ROLE_SERVICE_DIR}" "${REST_ROLE_SERVICE_BACKUP}"
+    fi
+fi
+
+# GeoFence only stores this value, drop it once the service is gone
+GEOFENCE_CONFIG="${GEOFENCE_DIR}/geofence.properties"
+GEOFENCE_REST_ROLE_SERVICE="^org.geoserver.rest.DefaultUserGroupServiceName=${REST_ROLE_SERVICE}$"
+if [ ! -d "${REST_ROLE_SERVICE_DIR}" ] && grep -qs "${GEOFENCE_REST_ROLE_SERVICE}" "${GEOFENCE_CONFIG}"; then
+    log "Removing the ${REST_ROLE_SERVICE} from geofence.properties (backup: geofence.properties.pre-gs3)"
+    cp -n "${GEOFENCE_CONFIG}" "${GEOFENCE_CONFIG}.pre-gs3"
+    sed -i -e "/${GEOFENCE_REST_ROLE_SERVICE}/d" "${GEOFENCE_CONFIG}"
+fi
